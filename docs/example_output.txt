@@ -24,4 +24,16 @@ Opening a new hospital (extra patients served per period):
   City_A: +0.01
   City_B: -0.24
 
+Smart routing over 20 replications: service level 96.0% (95% CI 95.9% to 96.1%)
+
+Demand surge stress test (target 90% treated):
+  1.0x demand:  96.0% [95.9%, 96.2%]
+  1.2x demand:  92.0% [91.8%, 92.1%]
+  1.4x demand:  83.6% [83.4%, 83.7%]
+  1.6x demand:  74.4% [74.2%, 74.6%]
+  1.8x demand:  66.4% [66.2%, 66.5%]
+  2.0x demand:  59.8% [59.7%, 59.9%]
+  breaking point: 1.4x
+  surge plan at 1.4x: 83.5% -> 91.8% with 4 extra doctors (Hospital_3 +4)
+
 Figures written to docs/

@@ -1,12 +1,16 @@
 # CareFlow
 
-**Hospital staffing and siting with Poisson arrivals and M/M/s queues.**
+**A stochastic decision-support simulator for regional hospital networks: Poisson demand, M/M/s queueing, load-aware routing and surge stress testing.**
 
-CareFlow simulates patients travelling from cities to hospitals over a road network. Each city sends patients as a Poisson process, each hospital is an M/M/s queue, and every patient picks a hospital by trip time plus expected wait. Patients who would face too long a trip and wait give up. The simulator then answers three planning questions on identical simulated demand:
+![tests](https://img.shields.io/badge/tests-18%20passing-0b7a75) ![python](https://img.shields.io/badge/python-3.10%2B-3776ab) ![streamlit](https://img.shields.io/badge/dashboard-Streamlit-ff4b4b)
+
+CareFlow couples a spatial demand model with queueing theory. Patients arise in each city as a Poisson process, travel over a weighted road graph, and join the M/M/s queue of the hospital that minimises their expected time to treatment (travel + Erlang C waiting time + service). Patients whose expected time exceeds a patience threshold renege. On top of this sample-path simulator CareFlow answers five planning questions, each on common random numbers so that differences reflect the decision rather than sampling noise:
 
 1. **Staffing:** how many doctors maximise a hospital's profit, and at what utilization?
 2. **Expansion:** which hospital gains the network most from one more doctor?
 3. **Siting:** in which city would a new hospital treat the most extra patients?
+4. **Uncertainty:** how precise is each estimate? Independent replications give Student-t 95% confidence intervals.
+5. **Resilience:** at what demand surge does the network fail its service-level target, and which extra doctors restore it?
 
 ![Network](docs/network.png)
 
@@ -24,6 +28,22 @@ CareFlow simulates patients travelling from cities to hospitals over a road netw
 | Profit | revenue per patient treated − doctor cost per period × periods |
 
 Each hospital's load is tracked as it fills up: a patient sees the larger of the hospital's smoothed past arrivals and the arrivals it has already taken this period, so a hospital that is filling up stops looking attractive. Every comparison reuses the same random seed (common random numbers), so differences come from the decision, not from luck.
+
+## Surge stress testing (new)
+
+Outbreaks, disasters and festivals raise demand everywhere at once. `surge_test` multiplies every city's arrival rate, runs independent replications at each level, and reports the share of patients treated with a 95% confidence interval. The **breaking point** is the smallest surge at which even the upper confidence bound falls below the target, so the network is failing with statistical confidence rather than by chance. `surge_staffing_plan` then adds doctors one at a time, each time to the hospital where one more doctor recovers the most service under the surge (a greedy marginal-value search on common random numbers), until the target is met.
+
+| Demand | Treated (mean) | 95% CI |
+|---|---|---|
+| 1.0× | 96.0% | 95.9–96.2% |
+| 1.2× | 92.0% | 91.8–92.1% |
+| **1.4×** | **83.6%** | **83.4–83.7%** |
+| 1.6× | 74.4% | 74.2–74.6% |
+| 2.0× | 59.8% | 59.7–59.9% |
+
+With a 90% target, the example network breaks at **1.4× normal demand**. Four extra doctors, all at Hospital_3, restore it to 91.8%: the bottleneck is the eastern cluster that Hospital_3 serves, not the network as a whole.
+
+![Surge stress test](docs/surge.png)
 
 ## Example results
 
@@ -72,11 +92,18 @@ sim.add_connection("North", "General", travel_time=0.7)
 results = sim.run_simulation(num_iterations=500, strategy="smart")
 print(results["total_served"], results["system_profit"])
 print(sim.optimize_staffing("General", num_iterations=300, min_doctors=4, max_doctors=12))
+
+rep = sim.replicate(num_iterations=300, replications=20)        # 95% confidence intervals
+print(rep["metrics"]["service_level"])
+stress = sim.surge_test(multipliers=(1.0, 1.5, 2.0), target_service=0.9)
+print(stress["breaking_point"], sim.surge_staffing_plan(1.5, 0.9)["extra_doctors"])
 ```
 
 ## Tests
 
-`tests/test_simulator.py` checks Erlang C against the textbook factorial formula, the M/M/1 closed form, stability with 300 doctors, the Poisson mean, that every patient is counted exactly once, reproducibility under a fixed seed, unreachable cities, that smart routing avoids a full hospital, per-period doctor costs, and that what-if siting leaves the network unchanged.
+`tests/test_simulator.py` checks Erlang C against the textbook factorial formula, the M/M/1 closed form, stability with 300 doctors, the Poisson mean, that every patient is counted exactly once, reproducibility under a fixed seed, unreachable cities, that smart routing avoids a full hospital, per-period doctor costs, that what-if siting leaves the network unchanged, that replication intervals contain their mean, that surge tests restore demand afterwards and lower service as demand rises, and that a surge staffing plan never lowers service and leaves staffing as it found it.
+
+In the dashboard, the **Surge Stress Test** tab runs the same analysis interactively and builds the staffing plan with one click.
 
 ## Project layout
 
@@ -94,5 +121,12 @@ assets/             city and hospital images used in the figures
 - The queue formulas assume steady state within each period, so the model does not follow a queue building up over a day.
 - Patients decide using expected times, not the exact wait they would face.
 - Travel times are fixed numbers, with no traffic.
+- The surge plan is greedy: it is fast and usually good, but it is not guaranteed to find the fewest doctors.
+
+## References
+
+- Erlang, A. K. (1917). Solution of some problems in the theory of probabilities of significance in automatic telephone exchanges.
+- Kleinrock, L. (1975). *Queueing Systems, Volume 1: Theory*. Wiley.
+- Law, A. M. (2015). *Simulation Modeling and Analysis*, 5th ed. McGraw-Hill (common random numbers, replication intervals).
 
 Author: Akhilan S K, IIT Madras.

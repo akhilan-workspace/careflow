@@ -413,6 +413,138 @@ class HospitalSimulator:
             return None, 0.0
         return report[0]['city'], report[0]['extra_served_per_period']
 
+    # ----- uncertainty and resilience -----
+
+    @staticmethod
+    def _t_critical(df: int) -> float:
+        """Two-sided 95% Student-t critical value (normal value beyond df=30)."""
+        table = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365,
+                 8: 2.306, 9: 2.262, 10: 2.228, 12: 2.179, 15: 2.131, 20: 2.086,
+                 25: 2.060, 30: 2.042}
+        if df <= 0:
+            return float('nan')
+        if df > 30:
+            return 1.960
+        key = max(k for k in table if k <= df)
+        return table[key]
+
+    def _scale_demand(self, factor: float) -> Dict[str, float]:
+        saved = {c: city.lambda_rate for c, city in self.cities.items()}
+        for c, city in self.cities.items():
+            city.lambda_rate = saved[c] * factor
+        return saved
+
+    def _restore_demand(self, saved: Dict[str, float]):
+        for c, rate in saved.items():
+            self.cities[c].lambda_rate = rate
+
+    def replicate(self, num_iterations: int = 200, replications: int = 20,
+                  strategy: str = 'smart', demand_scale: float = 1.0,
+                  base_seed: Optional[int] = None) -> Dict:
+        """Run independent replications and report means with 95% confidence intervals.
+
+        A single run is one sample path. Replications use seeds base_seed+0..R-1,
+        so two configurations evaluated with the same base seed still share
+        random numbers (paired comparison), while the spread across seeds gives
+        an honest Student-t interval for each output.
+        """
+        base = self.seed if base_seed is None else base_seed
+        saved = self._scale_demand(demand_scale)
+        samples = {'service_level': [], 'loss_rate': [], 'unreached_rate': [],
+                   'system_profit_per_period': [], 'max_utilization': []}
+        try:
+            for i in range(replications):
+                r = self.run_simulation(num_iterations, strategy=strategy, seed=base + i)
+                n = max(r['total_patients'], 1)
+                samples['service_level'].append(r['total_served'] / n)
+                samples['loss_rate'].append(r['total_lost'] / n)
+                samples['unreached_rate'].append(r['total_unreached'] / n)
+                samples['system_profit_per_period'].append(r['system_profit'] / num_iterations)
+                samples['max_utilization'].append(
+                    max((h['utilization'] for h in r['hospitals'].values()), default=0.0))
+        finally:
+            self._restore_demand(saved)
+
+        t = self._t_critical(replications - 1)
+        summary = {}
+        for key, xs in samples.items():
+            arr = np.asarray(xs, dtype=float)
+            mean = float(arr.mean())
+            sd = float(arr.std(ddof=1)) if len(arr) > 1 else 0.0
+            half = t * sd / math.sqrt(len(arr)) if len(arr) > 1 else 0.0
+            summary[key] = {'mean': mean, 'sd': sd, 'ci_low': mean - half,
+                            'ci_high': mean + half, 'half_width': half}
+        return {'replications': replications, 'periods': num_iterations,
+                'demand_scale': demand_scale, 'strategy': strategy,
+                'metrics': summary, 'samples': samples}
+
+    def surge_test(self, multipliers=(1.0, 1.2, 1.4, 1.6, 1.8, 2.0),
+                   target_service: float = 0.90, num_iterations: int = 200,
+                   replications: int = 15, strategy: str = 'smart') -> Dict:
+        """Stress-test the network against demand surges (outbreak, disaster, festival).
+
+        Every city's arrival rate is multiplied by each factor in turn. The
+        breaking point is the smallest surge whose upper 95% bound on service
+        level falls below `target_service`, i.e. the network is confidently
+        failing the target there.
+        """
+        rows = []
+        breaking_point = None
+        for m in multipliers:
+            rep = self.replicate(num_iterations, replications, strategy, demand_scale=m)
+            s = rep['metrics']['service_level']
+            row = {'multiplier': m, 'service_mean': s['mean'], 'service_low': s['ci_low'],
+                   'service_high': s['ci_high'],
+                   'loss_mean': rep['metrics']['loss_rate']['mean'],
+                   'max_utilization': rep['metrics']['max_utilization']['mean']}
+            rows.append(row)
+            if breaking_point is None and s['ci_high'] < target_service:
+                breaking_point = m
+        return {'target_service': target_service, 'rows': rows, 'breaking_point': breaking_point}
+
+    def surge_staffing_plan(self, multiplier: float, target_service: float = 0.90,
+                            num_iterations: int = 200, replications: int = 10,
+                            max_extra_doctors: int = 30, strategy: str = 'smart') -> Dict:
+        """Greedy surge plan: add one doctor at a time where it recovers the most service.
+
+        At each step every hospital is trialled with one extra doctor under the
+        surge, using common random numbers, and the best one is kept. Stops when
+        mean service level reaches the target or the budget of doctors runs out.
+        Staffing is restored afterwards; the plan is returned, not applied.
+        """
+        original = {h: hosp.num_doctors for h, hosp in self.hospitals.items()}
+        added = {h: 0 for h in self.hospitals}
+        steps = []
+        try:
+            current = self.replicate(num_iterations, replications, strategy,
+                                     demand_scale=multiplier)['metrics']['service_level']['mean']
+            start = current
+            while current < target_service and sum(added.values()) < max_extra_doctors:
+                best_name, best_level = None, current
+                for name, hosp in self.hospitals.items():
+                    hosp.num_doctors += 1
+                    try:
+                        level = self.replicate(num_iterations, replications, strategy,
+                                               demand_scale=multiplier)['metrics']['service_level']['mean']
+                    finally:
+                        hosp.num_doctors -= 1
+                    if level > best_level:
+                        best_name, best_level = name, level
+                if best_name is None:
+                    break  # no single doctor helps: the bottleneck is reach, not capacity
+                self.hospitals[best_name].num_doctors += 1
+                added[best_name] += 1
+                current = best_level
+                steps.append({'hospital': best_name, 'service_level': current})
+        finally:
+            for h, n in original.items():
+                self.hospitals[h].num_doctors = n
+        return {'multiplier': multiplier, 'target_service': target_service,
+                'start_service': start, 'final_service': current,
+                'extra_doctors': {h: n for h, n in added.items() if n},
+                'total_extra': sum(added.values()), 'steps': steps,
+                'target_met': current >= target_service}
+
     def visualize_network(self, results: Dict = None, save_path: str = None):
         """
         Visualize the hospital-city network using NetworkX with custom images.
@@ -773,6 +905,41 @@ def main(out_dir: str = "docs"):
     ax1.set_title('Staffing sweep on identical simulated demand')
     fig.tight_layout()
     fig.savefig(os.path.join(out_dir, "staffing.png"), dpi=150)
+    plt.close(fig)
+
+    rep = sim.replicate(500, replications=20)
+    s = rep['metrics']['service_level']
+    print(f"\nSmart routing over 20 replications: service level {s['mean']:.1%} "
+          f"(95% CI {s['ci_low']:.1%} to {s['ci_high']:.1%})")
+
+    stress = sim.surge_test(multipliers=(1.0, 1.2, 1.4, 1.6, 1.8, 2.0), target_service=0.90)
+    print("\nDemand surge stress test (target 90% treated):")
+    for row in stress['rows']:
+        print(f"  {row['multiplier']:.1f}x demand: {row['service_mean']:6.1%} "
+              f"[{row['service_low']:.1%}, {row['service_high']:.1%}]")
+    bp = stress['breaking_point']
+    print(f"  breaking point: {bp}x" if bp else "  target met at every level")
+    if bp:
+        plan = sim.surge_staffing_plan(bp, 0.90)
+        extra = ", ".join(f"{h} +{n}" for h, n in plan['extra_doctors'].items())
+        print(f"  surge plan at {bp}x: {plan['start_service']:.1%} -> {plan['final_service']:.1%} "
+              f"with {plan['total_extra']} extra doctors ({extra})")
+
+    fig, ax = plt.subplots(figsize=(9, 5))
+    xs = [r['multiplier'] for r in stress['rows']]
+    ax.plot(xs, [r['service_mean'] for r in stress['rows']], 'o-', color='#0b7a75', label='mean service level')
+    ax.fill_between(xs, [r['service_low'] for r in stress['rows']],
+                    [r['service_high'] for r in stress['rows']], color='#0b7a75', alpha=0.25, label='95% CI')
+    ax.axhline(0.90, color='#d62839', ls='--', label='90% target')
+    if bp:
+        ax.axvline(bp, color='#555', ls=':', label=f'breaking point {bp}x')
+    ax.set_xlabel('Demand multiplier (all cities)')
+    ax.set_ylabel('Share of patients treated')
+    ax.set_title('Surge stress test: 15 replications per level')
+    ax.grid(alpha=0.3)
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(os.path.join(out_dir, "surge.png"), dpi=150)
     plt.close(fig)
     print(f"\nFigures written to {out_dir}/")
 

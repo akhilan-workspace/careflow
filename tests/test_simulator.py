@@ -89,3 +89,35 @@ def test_siting_report_restores_the_network():
     before = (set(sim.hospitals), sim.graph.number_of_edges())
     sim.siting_report(50)
     assert (set(sim.hospitals), sim.graph.number_of_edges()) == before
+
+
+def test_replicate_gives_confidence_interval():
+    sim = create_example_scenario()
+    rep = sim.replicate(100, replications=8)
+    s = rep['metrics']['service_level']
+    assert s['ci_low'] <= s['mean'] <= s['ci_high']
+    assert 0.0 <= s['mean'] <= 1.0
+    assert len(rep['samples']['service_level']) == 8
+
+
+def test_replicate_restores_demand():
+    sim = create_example_scenario()
+    before = {c: city.lambda_rate for c, city in sim.cities.items()}
+    sim.replicate(50, replications=3, demand_scale=2.0)
+    assert {c: city.lambda_rate for c, city in sim.cities.items()} == before
+
+
+def test_surge_lowers_service_level():
+    sim = create_example_scenario()
+    stress = sim.surge_test(multipliers=(1.0, 2.0), num_iterations=100, replications=5)
+    levels = [r['service_mean'] for r in stress['rows']]
+    assert levels[1] < levels[0]
+
+
+def test_surge_plan_improves_service_and_restores_staffing():
+    sim = create_example_scenario()
+    before = {h: x.num_doctors for h, x in sim.hospitals.items()}
+    plan = sim.surge_staffing_plan(1.5, target_service=0.85, num_iterations=100,
+                                   replications=4, max_extra_doctors=8)
+    assert plan['final_service'] >= plan['start_service']
+    assert {h: x.num_doctors for h, x in sim.hospitals.items()} == before

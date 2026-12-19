@@ -308,7 +308,7 @@ def main():
         st.divider()
         st.subheader("📈 Visualizations")
         
-        viz_tab1, viz_tab2, viz_tab3 = st.tabs(["Network Graph", "Analysis Charts", "Optimization"])
+        viz_tab1, viz_tab2, viz_tab3, viz_tab4 = st.tabs(["Network Graph", "Analysis Charts", "Optimization", "Surge Stress Test"])
         
         with viz_tab1:
             st.write("**Hospital-City Network**")
@@ -394,6 +394,47 @@ def main():
                     else:
                         st.warning("No suitable location found")
         
+        with viz_tab4:
+            st.write("**Demand surge stress test**")
+            st.caption("Multiplies every city's arrival rate, runs independent replications "
+                       "and reports service level with 95% confidence intervals.")
+            c1, c2, c3 = st.columns(3)
+            max_surge = c1.slider("Largest surge (x normal demand)", 1.2, 3.0, 2.0, 0.1)
+            target = c2.slider("Service-level target", 0.50, 0.99, 0.90, 0.01)
+            reps = c3.number_input("Replications per level", 5, 40, 10)
+            if st.button("Run Stress Test"):
+                mults = [round(x, 2) for x in np.linspace(1.0, max_surge, 6)]
+                with st.spinner("Running replications at each surge level..."):
+                    stress = st.session_state.simulator.surge_test(
+                        multipliers=mults, target_service=target,
+                        num_iterations=200, replications=int(reps), strategy=strategy)
+                st.session_state.stress = stress
+            stress = st.session_state.get('stress')
+            if stress:
+                rows = stress['rows']
+                fig, ax = plt.subplots(figsize=(9, 4.5))
+                xs = [r['multiplier'] for r in rows]
+                ax.plot(xs, [r['service_mean'] for r in rows], 'o-', color='#0b7a75', label='mean service level')
+                ax.fill_between(xs, [r['service_low'] for r in rows], [r['service_high'] for r in rows],
+                                color='#0b7a75', alpha=0.25, label='95% CI')
+                ax.axhline(stress['target_service'], color='#d62839', ls='--', label='target')
+                ax.set_xlabel('Demand multiplier'); ax.set_ylabel('Share of patients treated')
+                ax.grid(alpha=0.3); ax.legend()
+                st.pyplot(fig); plt.close()
+                bp = stress['breaking_point']
+                if bp:
+                    st.warning(f"The network falls confidently below target at **{bp}x** normal demand.")
+                    if st.button(f"Plan surge staffing for {bp}x"):
+                        with st.spinner("Adding doctors one at a time where they help most..."):
+                            plan = st.session_state.simulator.surge_staffing_plan(
+                                bp, stress['target_service'], strategy=strategy)
+                        msg = ", ".join(f"{h}: +{n}" for h, n in plan['extra_doctors'].items()) or "none"
+                        (st.success if plan['target_met'] else st.error)(
+                            f"Service {plan['start_service']:.1%} → {plan['final_service']:.1%} "
+                            f"with {plan['total_extra']} extra doctors ({msg}).")
+                else:
+                    st.success("The network meets the target at every surge level tested.")
+
         # Download data
         st.divider()
         st.subheader("💾 Download Results")
