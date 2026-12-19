@@ -1,0 +1,27 @@
+CareFlow: Poisson arrivals and M/M/s queues on a city-hospital network
+5 cities, 3 hospitals, 1000 periods, seed 42
+
+       nearest: served  92.1%  lost   7.9%  unreached   0.0%  network profit $5,491,000
+ least_crowded: served  60.2%  lost  39.8%  unreached   0.0%  network profit $-3,696,400
+         smart: served  96.0%  lost   4.0%  unreached   0.0%  network profit $6,604,600
+
+Per hospital (smart routing):
+  Hospital_1: 12 doctors, rho=0.67, served 40187, lost 3343, profit $837,400
+  Hospital_2: 9 doctors, rho=0.68, served 30516, lost 2432, profit $703,200
+  Hospital_3: 14 doctors, rho=0.96, served 67320, lost 6, profit $5,064,000
+
+Best staffing at Hospital_1: 8 doctors (utilization 0.92, profit $1,295,400 over 500 periods)
+
+Adding one doctor (network profit change over 500 periods):
+  Hospital_3: -103,400  (+983 patients served)
+  Hospital_1: -299,000  (+5 patients served)
+  Hospital_2: -308,000  (-40 patients served)
+
+Opening a new hospital (extra patients served per period):
+  City_C: +5.79
+  City_E: +5.79
+  City_D: +5.66
+  City_A: +0.01
+  City_B: -0.24
+
+Figures written to docs/

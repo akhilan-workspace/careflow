@@ -1,0 +1,9 @@
+/* Override for canvas space theme - add this at the end */
+.canvas-container {
+    background: #1a1f3a !important;
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.5) !important;
+}
+
+#gameCanvas {
+    background: #0f1425 !important;
+}
